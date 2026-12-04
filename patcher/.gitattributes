@@ -1,0 +1,2 @@
+*.cmd text eol=crlf
+*.sed text eol=crlf

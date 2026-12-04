@@ -1,0 +1,186 @@
+# Builds a patcher that adds the slide-to-connect dialog to an official RustDesk release
+# on Windows x64. Only the Dart UI changes, so the patcher only swaps data\app.so; it is
+# compiled from the release tag with the same Flutter, custom engine and Flutter patch the
+# official build uses (see the tag's bridge.yml and flutter-build.yml). See patcher/README.md.
+name: Slide-to-connect patcher
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Official RustDesk release to patch (a rustdesk/rustdesk tag)"
+        required: true
+        default: "1.5.3"
+  push:
+    branches:
+      - master
+      - "claude/**"
+    paths:
+      - ".github/workflows/slide-to-connect-patcher.yml"
+      - "patcher/**"
+      - "flutter/lib/common/widgets/slide_to_confirm.dart"
+      - "flutter/lib/common/widgets/slide_to_connect.dart"
+
+permissions:
+  contents: read
+
+env:
+  VERSION: ${{ inputs.version || '1.5.3' }}
+  # These follow the release tag's workflows; check them when patching a newer release.
+  FLUTTER_VERSION: "3.24.5"
+  BRIDGE_FLUTTER_VERSION: "3.22.3"
+  CARGO_EXPAND_VERSION: "1.0.95"
+  FLUTTER_RUST_BRIDGE_VERSION: "1.80.1"
+  RUST_VERSION: "1.75"
+
+jobs:
+  generate-bridge:
+    runs-on: ubuntu-22.04
+    steps:
+      - name: Checkout RustDesk ${{ env.VERSION }}
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.VERSION }}
+          persist-credentials: false
+          submodules: recursive
+
+      - name: Install prerequisites
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y clang cmake curl gcc git g++ libclang-dev libgtk-3-dev \
+            llvm-dev nasm ninja-build pkg-config wget
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9 # v1
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: x86_64-unknown-linux-gnu
+          components: "rustfmt"
+
+      - name: Install flutter
+        uses: subosito/flutter-action@1a449444c387b1966244ae4d4f8c696479add0b2 # v2
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.BRIDGE_FLUTTER_VERSION }}
+
+      - name: Install flutter rust bridge deps
+        shell: bash
+        run: |
+          cargo install cargo-expand --version ${{ env.CARGO_EXPAND_VERSION }} --locked
+          cargo install flutter_rust_bridge_codegen --version ${{ env.FLUTTER_RUST_BRIDGE_VERSION }} --features "uuid" --locked
+          sed -i -e 's/extended_text: 14.0.0/extended_text: 13.0.0/g' flutter/pubspec.yaml
+          if [[ -f .github/patches/flutter_3.22_bridge_pubspec.lock.diff ]]; then
+            git apply .github/patches/flutter_3.22_bridge_pubspec.lock.diff
+          fi
+          pushd flutter && flutter pub get && popd
+
+      - name: Run flutter rust bridge
+        run: |
+          ~/.cargo/bin/flutter_rust_bridge_codegen --rust-input ./src/flutter_ffi.rs --dart-output ./flutter/lib/generated_bridge.dart --c-output ./flutter/macos/Runner/bridge_generated.h
+
+      - name: Upload bridge
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: bridge
+          path: |
+            ./flutter/lib/generated_bridge.dart
+            ./flutter/lib/generated_bridge.freezed.dart
+
+  build-patcher:
+    needs: generate-bridge
+    runs-on: windows-2022
+    steps:
+      - name: Keep line endings as committed
+        run: git config --global core.autocrlf false
+
+      - name: Checkout patch sources
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          path: fork
+          persist-credentials: false
+
+      - name: Check patch.ps1 parses
+        shell: powershell
+        run: |
+          $errors = $null
+          [System.Management.Automation.Language.Parser]::ParseFile("$PWD\fork\patcher\patch.ps1", [ref]$null, [ref]$errors) | Out-Null
+          if ($errors) { $errors | ForEach-Object { Write-Error $_.ToString() }; exit 1 }
+
+      - name: Checkout RustDesk ${{ env.VERSION }}
+        uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4
+        with:
+          repository: rustdesk/rustdesk
+          ref: ${{ env.VERSION }}
+          path: src
+          persist-credentials: false
+
+      - name: Restore bridge files
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: bridge
+          path: src/flutter/lib
+
+      - name: Install flutter
+        uses: subosito/flutter-action@2783a3f08e1baf891508463f8c6653c258246225 # v2.12.0
+        with:
+          channel: "stable"
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          architecture: x64
+
+      - name: Replace engine with rustdesk custom flutter engine
+        run: |
+          flutter precache --windows
+          Invoke-WebRequest -Uri https://github.com/rustdesk/engine/releases/download/main/windows-x64-release.zip -OutFile windows-x64-release.zip
+          if ((Get-FileHash windows-x64-release.zip -Algorithm SHA256).Hash -ne 'ec8cabf36ee4ff24c8d98de25b00e70781eb03876265aee84d0fe554a110036e') { throw 'windows-x64-release.zip: SHA-256 mismatch' }
+          Expand-Archive -Path windows-x64-release.zip -DestinationPath windows-x64-release
+          mv -Force windows-x64-release/*  C:/hostedtoolcache/windows/flutter/stable-${{ env.FLUTTER_VERSION }}-x64/bin/cache/artifacts/engine/windows-x64-release/
+
+      - name: Patch flutter
+        shell: bash
+        run: |
+          cp src/.github/patches/flutter_3.24.4_dropdown_menu_enableFilter.diff $(dirname $(dirname $(which flutter)))
+          cd $(dirname $(dirname $(which flutter)))
+          git apply flutter_3.24.4_dropdown_menu_enableFilter.diff
+
+      - name: Add slide to connect
+        shell: bash
+        run: |
+          cp fork/flutter/lib/common/widgets/slide_to_confirm.dart fork/flutter/lib/common/widgets/slide_to_connect.dart src/flutter/lib/common/widgets/
+          git -C src apply --verbose "$PWD/fork/patcher/hooks.patch"
+
+      - name: Build the Flutter UI
+        working-directory: src/flutter
+        run: |
+          flutter pub get
+          # The CMake install step copies librustdesk.dll; the patch ships only app.so.
+          New-Item -ItemType Directory -Force ..\target\release | Out-Null
+          New-Item -ItemType File -Force ..\target\release\librustdesk.dll | Out-Null
+          flutter build windows --release
+
+      - name: Package the patcher
+        run: |
+          $pkg = "out\rustdesk-$env:VERSION-slide-to-connect-patch"
+          New-Item -ItemType Directory -Force $pkg | Out-Null
+          Copy-Item src\flutter\build\windows\x64\runner\Release\data\app.so $pkg\
+          Copy-Item fork\patcher\patch.ps1, fork\patcher\patch.cmd, fork\patcher\restore.cmd $pkg\
+          Copy-Item fork\patcher\README.md "$pkg\README.md"
+          Set-Content -Path "$pkg\target-version.txt" -Value $env:VERSION -NoNewline -Encoding ascii
+          Get-FileHash "$pkg\app.so" -Algorithm SHA256 | Format-List
+
+          $exe = "$PWD\out\RustDesk-$env:VERSION-slide-to-connect-patch.exe"
+          $sed = (Get-Content fork\patcher\patcher.sed -Raw).
+            Replace('@TARGET@', $exe).
+            Replace('@VERSION@', $env:VERSION).
+            Replace('@SOURCE@', (Resolve-Path $pkg).Path)
+          Set-Content -Path patcher.sed -Value $sed -Encoding ascii
+          $p = Start-Process -FilePath "$env:WINDIR\System32\iexpress.exe" -ArgumentList '/N', '/Q', "$PWD\patcher.sed" -Wait -PassThru
+          # The folder works without the .exe (run patch.cmd), so a failed IExpress run only warns.
+          if (-not (Test-Path $exe)) { Write-Output "::warning::IExpress did not build the .exe (exit code $($p.ExitCode))" }
+          Get-ChildItem out -Recurse | Format-Table Length, FullName
+
+      - name: Upload patcher
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: rustdesk-${{ env.VERSION }}-slide-to-connect-patch
+          path: out/

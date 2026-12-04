@@ -1,0 +1,46 @@
+diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
+index 17dc0fc..d904d60 100644
+--- a/flutter/lib/common.dart
++++ b/flutter/lib/common.dart
+@@ -30,6 +30,7 @@ import 'package:window_size/window_size.dart' as window_size;
+ 
+ import '../consts.dart';
+ import 'common/widgets/overlay.dart';
++import 'common/widgets/slide_to_connect.dart';
+ import 'mobile/pages/file_manager_page.dart';
+ import 'mobile/pages/remote_page.dart';
+ import 'mobile/pages/view_camera_page.dart';
+@@ -2660,6 +2661,10 @@ connect(BuildContext context, String id,
+       });
+     }
+   } else {
++    if (!await confirmConnectWithSavedPassword(id,
++        password: password, loginMethod: loginMethod)) {
++      return;
++    }
+     if (isFileTransfer) {
+       if (isWeb) {
+         Navigator.push(
+diff --git a/flutter/lib/utils/multi_window_manager.dart b/flutter/lib/utils/multi_window_manager.dart
+index 09bcc1a..8ebc3bf 100644
+--- a/flutter/lib/utils/multi_window_manager.dart
++++ b/flutter/lib/utils/multi_window_manager.dart
+@@ -6,6 +6,7 @@ import 'package:flutter/material.dart';
+ import 'package:flutter/services.dart';
+ import 'package:flutter_hbb/consts.dart';
+ import 'package:flutter_hbb/common.dart';
++import 'package:flutter_hbb/common/widgets/slide_to_connect.dart';
+ import 'package:flutter_hbb/main.dart';
+ import 'package:flutter_hbb/models/input_model.dart';
+ 
+@@ -232,6 +233,10 @@ class RustDeskMultiWindowManager {
+     bool? isSharedPassword,
+     String? connToken,
+   }) async {
++    if (!await confirmConnectWithSavedPassword(remoteId,
++        password: password, loginMethod: loginMethod, switchUuid: switchUuid)) {
++      return MultiWindowCallResult(kMainWindowId, null);
++    }
+     var params = {
+       "type": type.index,
+       "id": remoteId,

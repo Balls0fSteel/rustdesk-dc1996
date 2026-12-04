@@ -30,6 +30,7 @@ import 'package:window_size/window_size.dart' as window_size;
 
 import '../consts.dart';
 import 'common/widgets/overlay.dart';
+import 'common/widgets/slide_to_connect.dart';
 import 'mobile/pages/file_manager_page.dart';
 import 'mobile/pages/remote_page.dart';
 import 'mobile/pages/view_camera_page.dart';
@@ -2660,6 +2661,10 @@ connect(BuildContext context, String id,
       });
     }
   } else {
+    if (!await confirmConnectWithSavedPassword(id,
+        password: password, loginMethod: loginMethod)) {
+      return;
+    }
     if (isFileTransfer) {
       if (isWeb) {
         Navigator.push(
